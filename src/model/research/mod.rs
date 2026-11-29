@@ -260,6 +260,8 @@ pub enum RuleEventKind {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RuleEvent {
+    #[serde(default)]
+    pub candidate_id: usize,
     pub bar_index: usize,
     pub bar_time: i64,
     pub kind: RuleEventKind,
@@ -542,6 +544,7 @@ pub fn reb_breakout2_evaluation(candles: &[Kline], max_setup_age: usize) -> Rule
         if let Some((anchor_index, high, low, first_breakout)) = anchor {
             if index.saturating_sub(anchor_index) > max_setup_age {
                 evaluation.events.push(RuleEvent {
+                    candidate_id: anchor_index,
                     bar_index: index,
                     bar_time: bar.close_time,
                     kind: RuleEventKind::Expired,
@@ -550,6 +553,7 @@ pub fn reb_breakout2_evaluation(candles: &[Kline], max_setup_age: usize) -> Rule
                 anchor = None;
             } else if bar.close < low {
                 evaluation.events.push(RuleEvent {
+                    candidate_id: anchor_index,
                     bar_index: index,
                     bar_time: bar.close_time,
                     kind: RuleEventKind::Invalidated,
@@ -562,6 +566,7 @@ pub fn reb_breakout2_evaluation(candles: &[Kline], max_setup_age: usize) -> Rule
                     evaluation.stops[index] = Some(low);
                     entered_this_bar = true;
                     evaluation.events.push(RuleEvent {
+                        candidate_id: anchor_index,
                         bar_index: index,
                         bar_time: bar.close_time,
                         kind: RuleEventKind::EntryConfirmed,
@@ -570,6 +575,7 @@ pub fn reb_breakout2_evaluation(candles: &[Kline], max_setup_age: usize) -> Rule
                     anchor = None;
                 } else {
                     evaluation.events.push(RuleEvent {
+                        candidate_id: anchor_index,
                         bar_index: index,
                         bar_time: bar.close_time,
                         kind: RuleEventKind::SetupConfirmed,
@@ -582,6 +588,7 @@ pub fn reb_breakout2_evaluation(candles: &[Kline], max_setup_age: usize) -> Rule
         if !entered_this_bar && anchor.is_none() && is_green_reb(candles, index) {
             anchor = Some((index, bar.high, bar.low, false));
             evaluation.events.push(RuleEvent {
+                candidate_id: index,
                 bar_index: index,
                 bar_time: bar.close_time,
                 kind: RuleEventKind::ContextConfirmed,

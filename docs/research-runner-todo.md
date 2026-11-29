@@ -24,9 +24,9 @@ Status: `[x]` verified implemented, `[-]` partially implemented, `[ ]` not imple
 - [ ] Record pivot occurrence date separately from pivot confirmation date.
 - [x] Implement close and next-bar-open execution models.
 - [x] Define conservative same-bar stop/target precedence (stop first) and report ambiguous cases.
-- [-] Add candidate lifecycle: Candidate, Cancelled, Expired, Entered, Target, Stopped, Timed Out and Open. *(REB confirmation, invalidation, and expiry are recorded; complete per-candidate state/entry linkage remains pending.)*
+- [-] Add candidate lifecycle: Candidate, Cancelled, Expired, Entered, Target, Stopped, Timed Out and Open. *(REB events now carry a stable per-symbol candidate key and report as one auditable lifecycle; exit-state linkage remains pending.)*
 - [-] Store auditable historical run results and diagnostics; do not suppress data/rule errors. *(Persisted runs now include signal/entry/exit timestamps, fill, stop, target, gross/net return, symbol diagnostics and REB lifecycle events; pivot dates and complete per-candidate linkage remain pending.)*
-- [-] Add report views: Summary, Equity Curve, Trades, Signals, Symbols, Parameters and Diagnostics. *(Summary, chronological realised-equity ledger, trade values, parameters, signals, symbols and diagnostics are implemented; dedicated visual charting remains pending.)*
+- [-] Add report views: Summary, Equity Curve, Trades, Signals, Symbols, Parameters and Diagnostics. *(Summary, chronological realised-equity ledger, trade values, parameters, signals, symbols and diagnostics are implemented; each source universe now has its own capital ledger. Dedicated visual charting remains pending.)*
 - [x] Add deterministic historical portfolio allocation: initial capital, fixed percentage position sizing, maximum concurrent positions, capacity rejection, and chronological realised-equity ledger.
 - [x] Show separate reports per source universe and a clearly labelled combined report for a Universe Set.
 - [-] Add forward-only Paper Campaigns from frozen Watchlist/screener snapshots. *(Frozen campaigns preserve activation time and strategy rule; they can be manually evaluated only on post-activation bars. Automatic daily scheduling remains pending.)*

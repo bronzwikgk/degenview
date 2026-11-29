@@ -355,6 +355,7 @@ struct ResearchTrade {
 struct ResearchSignal {
     symbol: String,
     universe_labels: Vec<String>,
+    candidate_key: String,
     event: RuleEvent,
 }
 impl RunReport {
@@ -429,6 +430,16 @@ impl RunReport {
         }
         result
     }
+    fn universe_ledgers(&self) -> BTreeMap<&str, PortfolioLedger> {
+        let Some(config) = self.portfolio_config else { return BTreeMap::new() };
+        let mut trades: BTreeMap<&str, Vec<(i64, i64, f64)>> = BTreeMap::new();
+        for row in &self.trades {
+            for label in &row.universe_labels {
+                trades.entry(label).or_default().push((row.entry_time, row.exit_time, row.trade.net_return_pct));
+            }
+        }
+        trades.into_iter().map(|(label, values)| (label, allocate_portfolio(&values, config))).collect()
+    }
 }
 fn run_local(
     members: Vec<UniverseMember>,
@@ -491,6 +502,7 @@ fn run_local(
                     }
                 };
                 report.signals.extend(events.into_iter().map(|event| ResearchSignal {
+                    candidate_key: format!("{}:{}", member.symbol, event.candidate_id),
                     symbol: member.symbol.clone(),
                     universe_labels: member.universe_labels.clone(),
                     event,
@@ -1143,6 +1155,10 @@ impl ResearchTab {
                         for (label, (trades, net_return)) in report.by_universe() {
                             ui.label(format!("{label}: {trades} trades · {net_return:+.2}%"));
                         }
+                        for (label, ledger) in report.universe_ledgers() {
+                            let final_equity = ledger.equity.last().map_or(0.0, |(_, value)| *value);
+                            ui.label(format!("{label}: portfolio final equity {final_equity:.2} · {} accepted · {} capacity rejected", ledger.accepted_trades, ledger.rejected_for_capacity));
+                        }
                     }
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for row in &report.trades {
@@ -1156,10 +1172,11 @@ impl ResearchTab {
                         }
                         if !report.signals.is_empty() {
                             ui.separator();
-                            ui.strong("Strategy lifecycle events");
+                            ui.strong("Candidate lifecycle audit");
                             for signal in &report.signals {
                                 ui.label(format!(
-                                    "{} · {:?} · {} · {}",
+                                    "{} · {} · {:?} · {} · {}",
+                                    signal.candidate_key,
                                     signal.symbol,
                                     signal.event.kind,
                                     signal.event.bar_time,
