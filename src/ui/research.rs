@@ -6,6 +6,7 @@ use crate::model::paper::{
     PaperInstrument, PaperOrderRequest, PaperOrderSide, PaperOrderType, PaperQuote,
     PaperTimeInForce,
 };
+use crate::model::watchlist::WatchlistInstrument;
 use crate::model::research::{
     CampaignStatus, ExecutionModel, FrozenUniverse, HistoricalConfig, HistoricalTrade,
     PaperCampaign, RuleEvent, StageDefinition, StrategyRule, StrategyVersion, UniverseMember,
@@ -89,6 +90,10 @@ impl Section {
 struct SavedResearch {
     universe_set: String,
     #[serde(default)]
+    universe_set_name: String,
+    #[serde(default)]
+    saved_universe_sets: Vec<SavedUniverseSet>,
+    #[serde(default)]
     screener_query: String,
     #[serde(default)]
     screener_snapshot_name: String,
@@ -140,6 +145,11 @@ struct SavedResearch {
 struct SavedSnapshot {
     name: String,
     universe: FrozenUniverse,
+}
+#[derive(Clone, Deserialize, Serialize)]
+struct SavedUniverseSet {
+    name: String,
+    sources: String,
 }
 #[derive(Clone, Deserialize, Serialize)]
 struct SavedQuery {
@@ -569,6 +579,35 @@ impl ResearchTab {
                 ui.label("Universe Set");
                 ui.text_edit_multiline(&mut self.saved.universe_set);
                 ui.small("Selected Watchlists and frozen screener snapshots. One line per source universe.");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.saved.universe_set_name)
+                            .hint_text("Named Universe Set"),
+                    );
+                    if ui.button("Save Universe Set").clicked() {
+                        let name = self.saved.universe_set_name.trim().to_owned();
+                        if name.is_empty() || self.saved.universe_set.trim().is_empty() {
+                            self.notice = Some("Name the Universe Set and select at least one source.".into());
+                        } else {
+                            self.saved.saved_universe_sets.retain(|set| set.name != name);
+                            self.saved.saved_universe_sets.push(SavedUniverseSet {
+                                name,
+                                sources: self.saved.universe_set.clone(),
+                            });
+                            self.notice = Some("Saved named Universe Set locally.".into());
+                        }
+                    }
+                });
+                for saved in self.saved.saved_universe_sets.clone() {
+                    if ui.button(format!("Load Universe Set: {}", saved.name)).clicked() {
+                        self.saved.universe_set_name = saved.name.clone();
+                        self.saved.universe_set = saved.sources.clone();
+                    }
+                    if ui.small_button("Delete Universe Set").clicked() {
+                        self.saved.saved_universe_sets.retain(|set| set.name != saved.name);
+                        self.notice = Some("Deleted named Universe Set locally.".into());
+                    }
+                }
                 ui.separator();
                 ui.label("Add Watchlist to Universe Set");
                 let lists: Vec<String> = lock(watchlist)
@@ -677,6 +716,35 @@ impl ResearchTab {
                             .collect::<Vec<_>>()
                             .join("\n");
                         self.notice = Some("Deleted frozen screener snapshot locally.".into());
+                    }
+                    if ui.button(format!("Save {} as Watchlist", snapshot.name)).clicked() {
+                        let mut lists = lock(watchlist);
+                        let list_name = snapshot.name.clone();
+                        let mut members = snapshot.universe.members.iter();
+                        let first = members.next().map(|member| {
+                            WatchlistInstrument::from_market(
+                                DataSource::Local,
+                                &member.symbol,
+                                &member.symbol,
+                            )
+                        });
+                        match lists.create_list(&list_name, first) {
+                            Ok(list_id) => {
+                                let mut added = 1usize.min(snapshot.universe.members.len());
+                                for member in members {
+                                    let item = WatchlistInstrument::from_market(
+                                        DataSource::Local,
+                                        &member.symbol,
+                                        &member.symbol,
+                                    );
+                                    if lists.add_to_list(list_id, item).unwrap_or(false) {
+                                        added += 1;
+                                    }
+                                }
+                                self.notice = Some(format!("Created Watchlist {list_name} with {added} symbols."));
+                            }
+                            Err(error) => self.notice = Some(format!("Could not create Watchlist: {error}")),
+                        }
                     }
                 }
             }
