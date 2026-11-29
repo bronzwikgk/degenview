@@ -67,26 +67,67 @@ pub enum QueryError {
     Value,
 }
 
-/// Parses case-insensitive `AND` / `OR` conditions, e.g.
-/// `close > ema(20) and rsi(14) > 50 OR return(5) >= 3`.
+/// Parses case-insensitive `AND` / `OR` conditions with nested `()` or `[]` groups.
+/// `[]` is intentionally equivalent to `()` so queries remain readable in the Screener-style UI.
 pub fn parse(query: &str) -> Result<Expression, QueryError> {
     let text = query.trim();
     if text.is_empty() {
         return Err(QueryError::Empty);
     }
-    let any_of = split_keyword(text, "OR")
-        .into_iter()
-        .map(|group| {
-            split_keyword(group, "AND")
-                .into_iter()
-                .map(parse_clause)
-                .collect()
-        })
-        .collect::<Result<Vec<Vec<Clause>>, QueryError>>()?;
+    let any_of = parse_dnf(text)?;
     if any_of.iter().any(Vec::is_empty) {
         return Err(QueryError::Invalid(text.to_owned()));
     }
     Ok(Expression { any_of })
+}
+
+fn parse_dnf(text: &str) -> Result<Vec<Vec<Clause>>, QueryError> {
+    let text = trim_group(text.trim())?;
+    let or_parts = split_keyword_depth(text, "OR")?;
+    if or_parts.len() > 1 {
+        return or_parts.into_iter().try_fold(Vec::new(), |mut all, part| {
+            all.extend(parse_dnf(part)?); Ok(all)
+        });
+    }
+    let and_parts = split_keyword_depth(text, "AND")?;
+    if and_parts.len() > 1 {
+        let mut combined = vec![Vec::new()];
+        for part in and_parts {
+            let right = parse_dnf(part)?;
+            combined = combined.into_iter().flat_map(|left| right.iter().map(move |group| {
+                let mut next = left.clone(); next.extend(group.clone()); next
+            })).collect();
+        }
+        return Ok(combined);
+    }
+    Ok(vec![vec![parse_clause(text)?]])
+}
+
+fn trim_group(mut text: &str) -> Result<&str, QueryError> {
+    loop {
+        let bytes = text.as_bytes();
+        if bytes.len() < 2 || !matches!(bytes[0], b'(' | b'[') { return Ok(text); }
+        let close = if bytes[0] == b'(' { b')' } else { b']' };
+        let mut depth = 0i32; let mut closes_at_end = false;
+        for (index, byte) in bytes.iter().enumerate() {
+            if *byte == bytes[0] { depth += 1; }
+            if *byte == close { depth -= 1; if depth == 0 { closes_at_end = index + 1 == bytes.len(); break; } }
+        }
+        if !closes_at_end { return Ok(text); }
+        text = text[1..text.len()-1].trim();
+        if text.is_empty() { return Err(QueryError::Invalid("empty group".into())); }
+    }
+}
+
+fn split_keyword_depth<'a>(text: &'a str, keyword: &str) -> Result<Vec<&'a str>, QueryError> {
+    let upper = text.to_ascii_uppercase(); let needle = format!(" {keyword} ");
+    let mut pieces = Vec::new(); let mut start = 0; let mut depth = 0i32;
+    for (index, byte) in upper.as_bytes().iter().enumerate() {
+        match *byte { b'(' | b'[' => depth += 1, b')' | b']' => { depth -= 1; if depth < 0 { return Err(QueryError::Invalid(text.into())); } }, _ => {} }
+        if depth == 0 && upper[index..].starts_with(&needle) { pieces.push(text[start..index].trim()); start = index + needle.len(); }
+    }
+    if depth != 0 { return Err(QueryError::Invalid(text.into())); }
+    pieces.push(text[start..].trim()); Ok(pieces)
 }
 
 fn split_keyword<'a>(text: &'a str, keyword: &str) -> Vec<&'a str> {
@@ -343,6 +384,11 @@ mod tests {
     #[test]
     fn operators_are_case_insensitive_and_or_grouped() {
         let expression = parse("return(1) > 20 or close = 2 AND volume > 1").unwrap();
+        assert!(matches(&expression, &[bar(1.0), bar(2.0)]));
+    }
+    #[test]
+    fn square_bracket_groups_preserve_boolean_precedence() {
+        let expression = parse("[ close = 2 OR close = 99 ] AND [ volume > 1 ]").unwrap();
         assert!(matches(&expression, &[bar(1.0), bar(2.0)]));
     }
     #[test]
