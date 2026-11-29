@@ -347,6 +347,8 @@ struct SymbolDiagnostic {
 struct ResearchTrade {
     symbol: String,
     universe_labels: Vec<String>,
+    #[serde(default)]
+    candidate_key: String,
     entry_time: i64,
     exit_time: i64,
     trade: HistoricalTrade,
@@ -501,7 +503,7 @@ fn run_local(
                         (evaluation.entries, evaluation.stops, evaluation.events)
                     }
                 };
-                report.signals.extend(events.into_iter().map(|event| ResearchSignal {
+                report.signals.extend(events.iter().cloned().map(|event| ResearchSignal {
                     candidate_key: format!("{}:{}", member.symbol, event.candidate_id),
                     symbol: member.symbol.clone(),
                     universe_labels: member.universe_labels.clone(),
@@ -512,12 +514,16 @@ fn run_local(
                     .extend(
                         simulate_long_with_stops(&candles, &entries, &stops, config)
                             .into_iter()
-                            .map(|trade| ResearchTrade {
-                                symbol: member.symbol.clone(),
-                                universe_labels: member.universe_labels.clone(),
-                                entry_time: candles[trade.entry_bar].close_time,
-                                exit_time: candles[trade.exit_bar].close_time,
-                                trade,
+                            .map(|trade| {
+                                let candidate_id = events.iter().find(|event| event.kind == crate::model::research::RuleEventKind::EntryConfirmed && event.bar_index == trade.signal_bar).map_or(trade.signal_bar, |event| event.candidate_id);
+                                ResearchTrade {
+                                    candidate_key: format!("{}:{candidate_id}", member.symbol),
+                                    symbol: member.symbol.clone(),
+                                    universe_labels: member.universe_labels.clone(),
+                                    entry_time: candles[trade.entry_bar].close_time,
+                                    exit_time: candles[trade.exit_bar].close_time,
+                                    trade,
+                                }
                             }),
                     );
             }
@@ -1205,8 +1211,15 @@ impl ResearchTab {
                         ReportView::EquityCurve => match &report.portfolio {
                             Some(portfolio) => {
                                 ui.label("Chronological realised equity ledger. Cash is released before entries at the same timestamp.");
+                                let low = portfolio.equity.iter().map(|(_, value)| *value).fold(f64::INFINITY, f64::min);
+                                let high = portfolio.equity.iter().map(|(_, value)| *value).fold(f64::NEG_INFINITY, f64::max);
+                                let span = (high - low).max(1.0);
                                 for (time, equity) in &portfolio.equity {
-                                    ui.label(format!("{time} · equity {equity:.2}"));
+                                    let ratio = ((*equity - low) / span) as f32;
+                                    ui.horizontal(|ui| {
+                                        ui.label(format!("{time} · {equity:.2}"));
+                                        ui.add(egui::ProgressBar::new(ratio).desired_width(180.0).show_percentage());
+                                    });
                                 }
                             }
                             None => {
@@ -1214,7 +1227,7 @@ impl ResearchTab {
                             }
                         },
                         ReportView::Trades => for row in &report.trades {
-                            ui.label(format!("{} · signal {} · entry {} @ {:.2} · stop {:.2} · target {:.2} · exit {} @ {:.2} · gross {:+.2}% · net {:+.2}% · {:?} · {}", row.symbol, row.trade.signal_bar, row.entry_time, row.trade.entry, row.trade.stop, row.trade.target, row.exit_time, row.trade.exit, row.trade.gross_return_pct, row.trade.net_return_pct, row.trade.reason, row.universe_labels.join(", ")));
+                            ui.label(format!("{} · {} · entry {} @ {:.2} · exit {} @ {:.2} · gross {:+.2}% · net {:+.2}% · MFE {:+.2}% · MAE {:+.2}% · {} bars · cost {:.3}% + {:.3}% · {:?}", row.symbol, row.candidate_key, row.entry_time, row.trade.entry, row.exit_time, row.trade.exit, row.trade.gross_return_pct, row.trade.net_return_pct, row.trade.mfe_pct, row.trade.mae_pct, row.trade.holding_bars, row.trade.commission_cost_pct, row.trade.slippage_cost_pct, row.trade.reason));
                         },
                         ReportView::Signals => for signal in &report.signals {
                             ui.label(format!("{} · {:?} · {} · {}", signal.symbol, signal.event.kind, signal.event.bar_time, signal.event.reason));

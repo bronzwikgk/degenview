@@ -406,6 +406,16 @@ pub struct HistoricalTrade {
     pub target: f64,
     pub gross_return_pct: f64,
     pub net_return_pct: f64,
+    #[serde(default)]
+    pub holding_bars: usize,
+    #[serde(default)]
+    pub mfe_pct: f64,
+    #[serde(default)]
+    pub mae_pct: f64,
+    #[serde(default)]
+    pub commission_cost_pct: f64,
+    #[serde(default)]
+    pub slippage_cost_pct: f64,
     pub reason: ExitReason,
     #[serde(default)]
     pub same_bar_ambiguous: bool,
@@ -468,6 +478,11 @@ pub fn simulate_long_with_stops(
                     target,
                     gross_return_pct: gross,
                     net_return_pct: net,
+                    holding_bars: i.saturating_sub(entry_bar) + 1,
+                    mfe_pct: candles[entry_bar..=i].iter().map(|c| (c.high - entry) / entry * 100.0).fold(f64::NEG_INFINITY, f64::max),
+                    mae_pct: candles[entry_bar..=i].iter().map(|c| (c.low - entry) / entry * 100.0).fold(f64::INFINITY, f64::min),
+                    commission_cost_pct: 2.0 * config.commission_pct,
+                    slippage_cost_pct: 2.0 * config.slippage_pct,
                     reason,
                     same_bar_ambiguous,
                 });
@@ -504,6 +519,11 @@ pub fn simulate_long_with_stops(
             target: entry * (1.0 + config.target_pct / 100.0),
             gross_return_pct: gross,
             net_return_pct: gross - 2.0 * (config.commission_pct + config.slippage_pct),
+            holding_bars: i.saturating_sub(entry_bar) + 1,
+            mfe_pct: candles[entry_bar..=i].iter().map(|c| (c.high - entry) / entry * 100.0).fold(f64::NEG_INFINITY, f64::max),
+            mae_pct: candles[entry_bar..=i].iter().map(|c| (c.low - entry) / entry * 100.0).fold(f64::INFINITY, f64::min),
+            commission_cost_pct: 2.0 * config.commission_pct,
+            slippage_cost_pct: 2.0 * config.slippage_pct,
             reason: ExitReason::EndOfData,
             same_bar_ambiguous: false,
         });
