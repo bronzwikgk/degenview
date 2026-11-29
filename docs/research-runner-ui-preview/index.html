@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Research Runner — UI Preview</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="app-bar">
+      <div class="brand-mark">DV</div>
+      <div><strong>DegenView</strong><span class="muted"> / Research</span></div>
+      <span class="preview-pill">Static UI preview · sample data</span>
+    </header>
+
+    <section class="runner" aria-label="Research Runner preview">
+      <div class="runner-title"><h1>Research Runner</h1><span id="notice" class="notice">Completed and saved locally.</span></div>
+      <nav class="tabs" aria-label="Research Runner sections">
+        <button class="tab active" data-section="universe">Universe</button>
+        <button class="tab" data-section="strategy">Strategy</button>
+        <button class="tab" data-section="historical">Historical Test</button>
+        <button class="tab" data-section="reports">Reports</button>
+        <button class="tab" data-section="campaigns">Paper Campaigns</button>
+      </nav>
+
+      <section id="universe" class="section active">
+        <div class="section-heading"><h2>Universe Set</h2><span>Frozen sources are used exactly as selected.</span></div>
+        <label>Selected Watchlists and frozen screener snapshots. One line per source universe.</label>
+        <textarea id="universe-sources" rows="4">NSE Swing Candidates
+Snapshot: High Turnover Breakouts</textarea>
+        <div class="inline"><input id="universe-name" value="Daily Swing Research" placeholder="Named Universe Set"><button id="save-universe">Save Universe Set</button></div>
+        <div id="saved-universes" class="saved-list">
+          <div class="saved-item"><span>Daily Swing Research</span><span><button class="secondary load-universe">Load Universe Set</button><button class="danger delete-universe">Delete Universe Set</button></span></div>
+        </div>
+        <hr>
+        <h3>Add Watchlist to Universe Set</h3>
+        <div class="button-list"><button class="watchlist">NSE Swing Candidates</button><button class="watchlist">Price Action Review</button><button class="watchlist">Paper Trading Universe</button></div>
+        <hr>
+        <h3>New Local NSE screener snapshot</h3>
+        <input id="snapshot-name" value="High Turnover Breakouts" placeholder="Snapshot name">
+        <textarea id="query" rows="3" spellcheck="false">close > ema(20) AND rsi(14) > 50</textarea>
+        <div class="inline"><button id="save-query" class="secondary">Save query</button><button id="run-snapshot">Run and freeze screener snapshot</button></div>
+        <div class="saved-item snapshot"><span><strong>Snapshot: High Turnover Breakouts</strong><small>24 frozen Local NSE symbols</small></span><span><button class="secondary add-snapshot">Add Snapshot (24)</button><button class="secondary">Save as Watchlist</button><button class="danger">Delete</button></span></div>
+      </section>
+
+      <section id="strategy" class="section">
+        <div class="section-heading"><h2>Strategy</h2><span>Saved versions are immutable.</span></div>
+        <div class="two-col"><label>Strategy name<input value="REB Breakout #2 — Daily"></label><label>Executable rule<select><option>REB / Breakout #2</option><option>Close above previous high</option></select></label></div>
+        <label>Plain-language summary<textarea rows="2">Second complete breakout above a REB range. The anchor low is the structural invalidation price.</textarea></label>
+        <div class="stage-grid">
+          <fieldset><legend>Context</legend><label>Signal<input value="Range anchor confirmed"></label><label>Trigger<input value="First full breakout"></label><label>Confirmation<input value="Pullback holds above range"></label></fieldset>
+          <fieldset><legend>Setup</legend><label>Signal<input value="Pullback after breakout"></label><label>Trigger<input value="Second push develops"></label><label>Confirmation<input value="No opposite-side invalidation"></label></fieldset>
+          <fieldset><legend>Entry</legend><label>Signal<input value="Second full breakout"></label><label>Trigger<input value="Close above anchor high"></label><label>Confirmation<input value="Daily bar complete"></label></fieldset>
+        </div>
+        <div class="two-col"><label>Invalidation<input value="Low breaks the anchor low"></label><label>Exit rule<input value="Target, structural stop, or max holding bars"></label></div>
+        <div class="inline"><label class="compact">20 <span>REB setup bars</span></label><button id="save-strategy">Save immutable strategy version</button></div>
+        <div class="version-row">REB Breakout #2 — Daily <span>· strategy-1732850000000</span></div>
+      </section>
+
+      <section id="historical" class="section">
+        <div class="section-heading"><h2>Historical Test</h2><span>Completed daily bars only; no live or replay fills.</span></div>
+        <div class="controls dates"><label>Start (YYYY-MM-DD)<input value="2023-01-01"></label><label>End (YYYY-MM-DD)<input value="2026-11-28"></label></div>
+        <div class="controls"><label>Stop<input value="8"><span>% stop</span></label><label>Target<input value="13"><span>% target</span></label><label>Max holding<input value="10"><span>bars max</span></label><label>Commission<input value="0.03"><span>% commission</span></label><label>Slippage<input value="0.05"><span>% slippage</span></label></div>
+        <div class="controls portfolio"><label>Capital<input value="100000"></label><label>Position size<input value="10"><span>% per position</span></label><label>Maximum<input value="5"><span>positions</span></label><label>Execution<select><option>Next bar open</option><option>Signal close</option></select></label></div>
+        <button id="run-test" class="primary">Run Local NSE historical test</button>
+      </section>
+
+      <section id="reports" class="section">
+        <div class="section-heading"><h2>Historical report</h2><span>Example only — generated without app data.</span></div>
+        <div class="metrics">
+          <article><span>Symbols scanned</span><strong>24</strong><small>2 skipped · 17 trades</small></article>
+          <article><span>Win rate</span><strong>58.8%</strong><small>Net one-unit +21.42%</small></article>
+          <article><span>Portfolio final equity</span><strong>₹102,142</strong><small>17 accepted · 0 capacity rejected</small></article>
+          <article><span>Realised equity drawdown</span><strong>₹−1,246</strong><small>Maximum 3 open positions</small></article>
+        </div>
+        <div class="report-meta">
+          <p><b>Strategy version:</b> strategy-1732850000000</p><p><b>Universe:</b> 24 unique symbols · frozen as of 2026-11-28</p><p><b>Execution:</b> NextBarOpen · Stop 8.00% · Target 13.00% · Max holding 10 bars · Cost 0.030% + 0.050%</p>
+          <p><b>REB lifecycle:</b> Context 31 · Setup 18 · Entry 17 · Invalidated 8 · Expired 6</p>
+        </div>
+        <nav class="report-tabs" aria-label="Report views"><button class="report-tab active" data-report="summary">Summary</button><button class="report-tab" data-report="equity">Equity Curve</button><button class="report-tab" data-report="trades">Trades</button><button class="report-tab" data-report="signals">Signals</button><button class="report-tab" data-report="symbols">Symbols</button><button class="report-tab" data-report="parameters">Parameters</button><button class="report-tab" data-report="diagnostics">Diagnostics</button></nav>
+        <div class="report-view active" id="summary"><p>Summary is shown above, including combined and per-universe totals.</p><div class="universe-total"><b>NSE Swing Candidates:</b> 11 trades · +14.40%</div><div class="universe-total"><b>Snapshot: High Turnover Breakouts:</b> 9 trades · +11.12%</div></div>
+        <div class="report-view" id="equity"><p>Chronological realised equity ledger. Cash is released before entries at the same timestamp.</p><div class="ledger"><span>2025-04-09 · equity ₹100,000</span><span>2025-04-24 · equity ₹100,587</span><span>2025-06-05 · equity ₹101,231</span><span>2025-10-16 · equity ₹102,142</span></div></div>
+        <div class="report-view" id="trades"><table><thead><tr><th>Symbol</th><th>Entry</th><th>Stop</th><th>Target</th><th>Exit</th><th>Gross</th><th>Net</th><th>Reason</th></tr></thead><tbody><tr><td>IDEA</td><td>₹12.84</td><td>₹11.81</td><td>₹14.51</td><td>₹14.51</td><td>+13.00%</td><td class="good">+12.84%</td><td>Target</td></tr><tr><td>RPOWER</td><td>₹17.45</td><td>₹16.02</td><td>₹19.72</td><td>₹16.02</td><td>−8.20%</td><td class="bad">−8.36%</td><td>Stop</td></tr></tbody></table></div>
+        <div class="report-view" id="signals"><p>IDEA · EntryConfirmed · 2025-04-08 · second complete breakout</p><p>RPOWER · Invalidated · 2025-06-14 · anchor low broken</p></div>
+        <div class="report-view" id="symbols"><p>Local:IDEA · NSE Swing Candidates · processed</p><p>Local:RPOWER · High Turnover Breakouts · processed</p></div>
+        <div class="report-view" id="parameters"><p>Initial capital ₹100,000 · 10.00% per position · 5 concurrent positions</p><p>Execution NextBarOpen · Stop 8.00% · Target 13.00% · Holding 10 · Commission 0.030% · Slippage 0.050%</p></div>
+        <div class="report-view" id="diagnostics"><p>No report diagnostics for this example.</p></div>
+      </section>
+
+      <section id="campaigns" class="section"><div class="section-heading"><h2>Paper Campaigns</h2><span>Forward-only from a frozen Universe Set.</span></div><div class="campaign-card"><strong>Daily Swing Research — REB Breakout #2</strong><p>Paper account: 1 · Activated after 2026-11-28 · 24 frozen symbols</p><span class="status">Active</span><button class="secondary">Evaluate latest completed bars</button><button class="danger">Stop campaign</button></div></section>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
