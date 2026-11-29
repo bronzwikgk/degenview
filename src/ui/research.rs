@@ -9,8 +9,10 @@ use crate::model::paper::{
 use crate::model::watchlist::WatchlistInstrument;
 use crate::model::research::{
     CampaignStatus, ExecutionModel, FrozenUniverse, HistoricalConfig, HistoricalTrade,
-    PaperCampaign, RuleEvent, StageDefinition, StrategyRule, StrategyVersion, UniverseMember,
-    close_above_previous_high_entries, merge_universes, reb_breakout2_evaluation, simulate_long,
+    PaperCampaign, PortfolioConfig, PortfolioLedger, RuleEvent, StageDefinition, StrategyRule,
+    StrategyVersion, UniverseMember, allocate_portfolio,
+    close_above_previous_high_entries, merge_universes, reb_breakout2_evaluation,
+    simulate_long_with_stops,
 };
 use crate::model::{DataSource, Timeframe};
 use crate::service::{
@@ -136,6 +138,12 @@ struct SavedResearch {
     commission_pct: f64,
     #[serde(default)]
     slippage_pct: f64,
+    #[serde(default = "default_initial_capital")]
+    initial_capital: f64,
+    #[serde(default = "default_position_size")]
+    position_size_pct: f64,
+    #[serde(default = "default_max_positions")]
+    max_concurrent_positions: usize,
     #[serde(default)]
     reports: Vec<RunReport>,
     #[serde(default)]
@@ -168,6 +176,9 @@ const fn default_max_holding() -> usize {
 const fn default_reb_setup_max_age() -> usize {
     20
 }
+const fn default_initial_capital() -> f64 { 100_000.0 }
+const fn default_position_size() -> f64 { 10.0 }
+const fn default_max_positions() -> usize { 5 }
 
 /// Converts an ISO calendar day to UTC midnight without relying on the host locale/timezone.
 fn parse_day(text: &str) -> Result<Option<i64>, String> {
@@ -312,6 +323,8 @@ struct RunReport {
     #[serde(default)]
     config: Option<HistoricalConfig>,
     #[serde(default)]
+    portfolio_config: Option<PortfolioConfig>,
+    #[serde(default)]
     universe_members: Vec<UniverseMember>,
     #[serde(default)]
     universe_as_of_ms: i64,
@@ -322,6 +335,8 @@ struct RunReport {
     signals: Vec<ResearchSignal>,
     #[serde(default)]
     diagnostics: Vec<SymbolDiagnostic>,
+    #[serde(default)]
+    portfolio: Option<PortfolioLedger>,
 }
 #[derive(Clone, Deserialize, Serialize)]
 struct SymbolDiagnostic {
@@ -332,6 +347,8 @@ struct SymbolDiagnostic {
 struct ResearchTrade {
     symbol: String,
     universe_labels: Vec<String>,
+    entry_time: i64,
+    exit_time: i64,
     trade: HistoricalTrade,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -377,6 +394,18 @@ impl RunReport {
         }
         drawdown
     }
+    fn portfolio_max_drawdown(&self) -> f64 {
+        let Some(portfolio) = &self.portfolio else {
+            return self.max_drawdown();
+        };
+        let mut peak = f64::NEG_INFINITY;
+        let mut drawdown = 0.0_f64;
+        for (_, equity) in &portfolio.equity {
+            peak = peak.max(*equity);
+            drawdown = drawdown.min(*equity - peak);
+        }
+        drawdown
+    }
     fn same_bar_ambiguities(&self) -> usize {
         self.trades
             .iter()
@@ -406,6 +435,7 @@ fn run_local(
     start_ms: Option<i64>,
     end_ms: Option<i64>,
     config: HistoricalConfig,
+    portfolio_config: PortfolioConfig,
     rule: StrategyRule,
     reb_setup_max_age: usize,
     strategy_version_id: String,
@@ -417,6 +447,7 @@ fn run_local(
         start_ms,
         end_ms,
         config: Some(config),
+        portfolio_config: Some(portfolio_config),
         universe_members: members.clone(),
         universe_as_of_ms,
         ..Default::default()
@@ -446,13 +477,17 @@ fn run_local(
                     continue;
                 }
                 report.scanned += 1;
-                let (entries, events) = match rule {
+                let (entries, stops, events) = match rule {
                     StrategyRule::PreviousHighClose => {
-                        (close_above_previous_high_entries(&candles), Vec::new())
+                        (
+                            close_above_previous_high_entries(&candles),
+                            vec![None; candles.len()],
+                            Vec::new(),
+                        )
                     }
                     StrategyRule::RebBreakout2 => {
                         let evaluation = reb_breakout2_evaluation(&candles, reb_setup_max_age);
-                        (evaluation.entries, evaluation.events)
+                        (evaluation.entries, evaluation.stops, evaluation.events)
                     }
                 };
                 report.signals.extend(events.into_iter().map(|event| ResearchSignal {
@@ -463,11 +498,13 @@ fn run_local(
                 report
                     .trades
                     .extend(
-                        simulate_long(&candles, &entries, config)
+                        simulate_long_with_stops(&candles, &entries, &stops, config)
                             .into_iter()
                             .map(|trade| ResearchTrade {
                                 symbol: member.symbol.clone(),
                                 universe_labels: member.universe_labels.clone(),
+                                entry_time: candles[trade.entry_bar].close_time,
+                                exit_time: candles[trade.exit_bar].close_time,
                                 trade,
                             }),
                     );
@@ -481,6 +518,14 @@ fn run_local(
             }
         }
     }
+    report.portfolio = Some(allocate_portfolio(
+        &report
+            .trades
+            .iter()
+            .map(|trade| (trade.entry_time, trade.exit_time, trade.trade.net_return_pct))
+            .collect::<Vec<_>>(),
+        portfolio_config,
+    ));
     report
 }
 pub struct ResearchTab {
@@ -506,6 +551,10 @@ impl ResearchTab {
                 stop_loss_pct: default_stop_loss(),
                 target_pct: default_target(),
                 max_holding_bars: default_max_holding(),
+                reb_setup_max_age: default_reb_setup_max_age(),
+                initial_capital: default_initial_capital(),
+                position_size_pct: default_position_size(),
+                max_concurrent_positions: default_max_positions(),
                 ..Default::default()
             },
             notice: None,
@@ -862,6 +911,11 @@ impl ResearchTab {
                     );
                     ui.add(egui::DragValue::new(&mut self.saved.slippage_pct).suffix("% slippage"));
                 });
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut self.saved.initial_capital).prefix("Capital "));
+                    ui.add(egui::DragValue::new(&mut self.saved.position_size_pct).suffix("% per position"));
+                    ui.add(egui::DragValue::new(&mut self.saved.max_concurrent_positions).suffix(" max positions"));
+                });
                 egui::ComboBox::from_id_salt("research-execution")
                     .selected_text(&self.saved.execution)
                     .show_ui(ui, |ui| {
@@ -964,6 +1018,11 @@ impl ResearchTab {
                             commission_pct: self.saved.commission_pct,
                             slippage_pct: self.saved.slippage_pct,
                         };
+                        let portfolio_config = PortfolioConfig {
+                            initial_capital: self.saved.initial_capital,
+                            position_size_pct: self.saved.position_size_pct,
+                            max_concurrent_positions: self.saved.max_concurrent_positions,
+                        };
                         let strategy_version_id = self
                             .saved
                             .strategy_versions
@@ -990,6 +1049,7 @@ impl ResearchTab {
                                 start,
                                 end,
                                 config,
+                                portfolio_config,
                                 rule,
                                 reb_setup_max_age,
                                 strategy_version_id,
@@ -1033,8 +1093,20 @@ impl ResearchTab {
                         report.net_return(),
                         win_rate
                     ));
+                    if let Some(portfolio) = &report.portfolio {
+                        let final_equity = portfolio.equity.last().map_or(0.0, |(_, value)| *value);
+                        ui.label(format!(
+                            "Portfolio final equity {final_equity:.2}; accepted {}; capacity rejected {}; max open {}",
+                            portfolio.accepted_trades,
+                            portfolio.rejected_for_capacity,
+                            portfolio.max_open_positions,
+                        ));
+                    }
                     let (average_win, average_loss) = report.average_win_loss();
-                    ui.label(format!("Average win: {average_win:+.2}% · Average loss: {average_loss:+.2}% · Max drawdown: {:.2}%", report.max_drawdown()));
+                    ui.label(format!("Average win: {average_win:+.2}% · Average loss: {average_loss:+.2}% · One-unit drawdown: {:.2}%", report.max_drawdown()));
+                    if report.portfolio.is_some() {
+                        ui.label(format!("Portfolio realised-equity drawdown: {:.2}", report.portfolio_max_drawdown()));
+                    }
                     ui.label(format!(
                         "Same-bar stop/target ambiguity: {} (conservative stop-first fill)",
                         report.same_bar_ambiguities()
@@ -1113,16 +1185,19 @@ impl ResearchTab {
                         ReportView::Summary => {
                             ui.label("Summary is shown above, including combined and per-universe totals.");
                         }
-                        ReportView::EquityCurve => {
-                            ui.label("Cumulative one-unit ledger in deterministic report order.");
-                            let mut equity = 0.0;
-                            for (index, row) in report.trades.iter().enumerate() {
-                                equity += row.trade.net_return_pct;
-                                ui.label(format!("{} · {} · cumulative {equity:+.2}%", index + 1, row.symbol));
+                        ReportView::EquityCurve => match &report.portfolio {
+                            Some(portfolio) => {
+                                ui.label("Chronological realised equity ledger. Cash is released before entries at the same timestamp.");
+                                for (time, equity) in &portfolio.equity {
+                                    ui.label(format!("{time} · equity {equity:.2}"));
+                                }
                             }
-                        }
+                            None => {
+                                ui.label("This legacy report has no portfolio ledger.");
+                            }
+                        },
                         ReportView::Trades => for row in &report.trades {
-                            ui.label(format!("{} · entry bar {} · exit bar {} · {:.2}% · {:?} · {}", row.symbol, row.trade.entry_bar, row.trade.exit_bar, row.trade.net_return_pct, row.trade.reason, row.universe_labels.join(", ")));
+                            ui.label(format!("{} · signal {} · entry {} @ {:.2} · stop {:.2} · target {:.2} · exit {} @ {:.2} · gross {:+.2}% · net {:+.2}% · {:?} · {}", row.symbol, row.trade.signal_bar, row.entry_time, row.trade.entry, row.trade.stop, row.trade.target, row.exit_time, row.trade.exit, row.trade.gross_return_pct, row.trade.net_return_pct, row.trade.reason, row.universe_labels.join(", ")));
                         },
                         ReportView::Signals => for signal in &report.signals {
                             ui.label(format!("{} · {:?} · {} · {}", signal.symbol, signal.event.kind, signal.event.bar_time, signal.event.reason));
@@ -1137,6 +1212,9 @@ impl ResearchTab {
                             ui.label(format!("Date bounds: {:?} to {:?}", report.start_ms, report.end_ms));
                             if let Some(config) = report.config {
                                 ui.label(format!("Execution {:?} · Stop {:.2}% · Target {:.2}% · Holding {} · Commission {:.3}% · Slippage {:.3}%", config.execution, config.stop_loss_pct, config.target_pct, config.max_holding_bars, config.commission_pct, config.slippage_pct));
+                            }
+                            if let Some(config) = report.portfolio_config {
+                                ui.label(format!("Portfolio: initial capital {:.2} · {:.2}% per position · maximum {} concurrent positions", config.initial_capital, config.position_size_pct, config.max_concurrent_positions));
                             }
                         }
                         ReportView::Diagnostics => for diagnostic in &report.diagnostics {

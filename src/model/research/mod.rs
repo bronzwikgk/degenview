@@ -269,6 +269,8 @@ pub struct RuleEvent {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RuleEvaluation {
     pub entries: Vec<bool>,
+    /// Optional structural stop supplied by the rule for each entry bar.
+    pub stops: Vec<Option<f64>>,
     pub events: Vec<RuleEvent>,
 }
 
@@ -298,6 +300,89 @@ pub struct HistoricalConfig {
     pub slippage_pct: f64,
 }
 
+/// Capital-allocation rules for a multi-symbol historical run. Positions reserve cash at their
+/// entry event and release proceeds at their exit event; exits at the same timestamp settle first.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortfolioConfig {
+    pub initial_capital: f64,
+    pub position_size_pct: f64,
+    pub max_concurrent_positions: usize,
+}
+
+impl Default for PortfolioConfig {
+    fn default() -> Self {
+        Self {
+            initial_capital: 100_000.0,
+            position_size_pct: 10.0,
+            max_concurrent_positions: 5,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortfolioLedger {
+    pub equity: Vec<(i64, f64)>,
+    pub accepted_trades: usize,
+    pub rejected_for_capacity: usize,
+    pub max_open_positions: usize,
+}
+
+/// Allocates completed trades by chronological entry/exit timestamp. This is deliberately a
+/// post-trade capital ledger; it never changes entry/exit prices or signals produced by the
+/// no-look-ahead symbol simulator.
+pub fn allocate_portfolio(
+    trades: &[(i64, i64, f64)],
+    config: PortfolioConfig,
+) -> PortfolioLedger {
+    let mut ordered = trades.to_vec();
+    ordered.sort_by_key(|trade| (trade.0, trade.1));
+    let mut cash = config.initial_capital.max(0.0);
+    let mut open: Vec<(i64, f64, f64)> = Vec::new();
+    let mut equity = vec![(ordered.first().map_or(0, |trade| trade.0), cash)];
+    let mut accepted = 0;
+    let mut rejected = 0;
+    let mut max_open = 0;
+    for (entry_time, exit_time, net_return_pct) in ordered {
+        let mut settled = Vec::new();
+        open.retain(|(time, allocation, return_pct)| {
+            if *time <= entry_time {
+                settled.push((*time, *allocation, *return_pct));
+                false
+            } else {
+                true
+            }
+        });
+        for (time, allocation, return_pct) in settled {
+            cash += allocation * (1.0 + return_pct / 100.0);
+            equity.push((time, cash + open.iter().map(|(_, value, _)| *value).sum::<f64>()));
+        }
+        let allocation = (cash * (config.position_size_pct / 100.0).clamp(0.0, 1.0)).min(cash);
+        if config.max_concurrent_positions == 0
+            || open.len() >= config.max_concurrent_positions
+            || allocation <= 0.0
+        {
+            rejected += 1;
+            continue;
+        }
+        cash -= allocation;
+        open.push((exit_time, allocation, net_return_pct));
+        max_open = max_open.max(open.len());
+        accepted += 1;
+        equity.push((entry_time, cash + open.iter().map(|(_, value, _)| *value).sum::<f64>()));
+    }
+    open.sort_by_key(|position| position.0);
+    for (time, allocation, return_pct) in open {
+        cash += allocation * (1.0 + return_pct / 100.0);
+        equity.push((time, cash));
+    }
+    PortfolioLedger {
+        equity,
+        accepted_trades: accepted,
+        rejected_for_capacity: rejected,
+        max_open_positions: max_open,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ExitReason {
     Target,
@@ -308,10 +393,16 @@ pub enum ExitReason {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HistoricalTrade {
+    /// Bar on which the entry rule was confirmed.
+    #[serde(default)]
+    pub signal_bar: usize,
     pub entry_bar: usize,
     pub exit_bar: usize,
     pub entry: f64,
     pub exit: f64,
+    pub stop: f64,
+    pub target: f64,
+    pub gross_return_pct: f64,
     pub net_return_pct: f64,
     pub reason: ExitReason,
     #[serde(default)]
@@ -325,12 +416,32 @@ pub fn simulate_long(
     entries: &[bool],
     config: HistoricalConfig,
 ) -> Vec<HistoricalTrade> {
+    simulate_long_with_stops(candles, entries, &vec![None; candles.len()], config)
+}
+
+/// Long-only simulator with an optional structural stop for each confirmed entry.  A `Some`
+/// stop overrides the percentage stop and is useful for rules such as REB where the invalidation
+/// price is the anchor low. `entries[i]` remains known only at the close of candle `i`.
+pub fn simulate_long_with_stops(
+    candles: &[Kline],
+    entries: &[bool],
+    structural_stops: &[Option<f64>],
+    config: HistoricalConfig,
+) -> Vec<HistoricalTrade> {
     let mut trades = Vec::new();
-    let mut open: Option<(usize, f64)> = None;
+    let mut open: Option<(usize, usize, f64, f64)> = None;
+    let mut pending_next_open: Option<(usize, Option<f64>)> = None;
     for i in 0..candles.len() {
         let bar = &candles[i];
-        if let Some((entry_bar, entry)) = open {
-            let stop = entry * (1.0 - config.stop_loss_pct / 100.0);
+        if let Some((signal_bar, stop_override)) = pending_next_open.take() {
+            if i == signal_bar + 1 {
+                let stop = stop_override.unwrap_or_else(|| {
+                    bar.open * (1.0 - config.stop_loss_pct / 100.0)
+                });
+                open = Some((signal_bar, i, bar.open, stop));
+            }
+        }
+        if let Some((signal_bar, entry_bar, entry, stop)) = open {
             let target = entry * (1.0 + config.target_pct / 100.0);
             let same_bar_ambiguous = bar.low <= stop && bar.high >= target;
             let outcome = if bar.low <= stop {
@@ -346,10 +457,14 @@ pub fn simulate_long(
                 let gross = (exit - entry) / entry * 100.0;
                 let net = gross - 2.0 * (config.commission_pct + config.slippage_pct);
                 trades.push(HistoricalTrade {
+                    signal_bar,
                     entry_bar,
                     exit_bar: i,
                     entry,
                     exit,
+                    stop,
+                    target,
+                    gross_return_pct: gross,
                     net_return_pct: net,
                     reason,
                     same_bar_ambiguous,
@@ -358,24 +473,34 @@ pub fn simulate_long(
             }
         }
         if open.is_none() && entries.get(i).copied().unwrap_or(false) {
-            let fill = match config.execution {
-                ExecutionModel::SignalClose => Some(bar.close),
-                ExecutionModel::NextBarOpen => candles.get(i + 1).map(|next| next.open),
-            };
-            if let Some(fill) = fill {
-                open = Some((i, fill));
+            let stop_override = structural_stops.get(i).copied().flatten();
+            match config.execution {
+                ExecutionModel::SignalClose => {
+                    let stop = stop_override.unwrap_or_else(|| {
+                        bar.close * (1.0 - config.stop_loss_pct / 100.0)
+                    });
+                    open = Some((i, i, bar.close, stop));
+                }
+                ExecutionModel::NextBarOpen if i + 1 < candles.len() => {
+                    pending_next_open = Some((i, stop_override));
+                }
+                ExecutionModel::NextBarOpen => {}
             }
         }
     }
-    if let Some((entry_bar, entry)) = open {
+    if let Some((signal_bar, entry_bar, entry, stop)) = open {
         let i = candles.len().saturating_sub(1);
         let exit = candles[i].close;
         let gross = (exit - entry) / entry * 100.0;
         trades.push(HistoricalTrade {
+            signal_bar,
             entry_bar,
             exit_bar: i,
             entry,
             exit,
+            stop,
+            target: entry * (1.0 + config.target_pct / 100.0),
+            gross_return_pct: gross,
             net_return_pct: gross - 2.0 * (config.commission_pct + config.slippage_pct),
             reason: ExitReason::EndOfData,
             same_bar_ambiguous: false,
@@ -407,6 +532,7 @@ pub fn reb_breakout2_entries(candles: &[Kline], max_setup_age: usize) -> Vec<boo
 pub fn reb_breakout2_evaluation(candles: &[Kline], max_setup_age: usize) -> RuleEvaluation {
     let mut evaluation = RuleEvaluation {
         entries: vec![false; candles.len()],
+        stops: vec![None; candles.len()],
         events: Vec::new(),
     };
     let mut anchor: Option<(usize, f64, f64, bool)> = None;
@@ -433,6 +559,7 @@ pub fn reb_breakout2_evaluation(candles: &[Kline], max_setup_age: usize) -> Rule
             } else if bar.low > high {
                 if first_breakout {
                     evaluation.entries[index] = true;
+                    evaluation.stops[index] = Some(low);
                     entered_this_bar = true;
                     evaluation.events.push(RuleEvent {
                         bar_index: index,
@@ -658,8 +785,50 @@ mod tests {
             },
         );
         assert_eq!(trades.len(), 1);
+        assert_eq!(trades[0].signal_bar, 0);
+        assert_eq!(trades[0].entry_bar, 1);
         assert_eq!(trades[0].entry, 11.0);
         assert_eq!(trades[0].reason, ExitReason::EndOfData);
         assert!((trades[0].net_return_pct - 8.6909).abs() < 0.01);
+    }
+
+    #[test]
+    fn structural_stop_overrides_percentage_stop() {
+        let candles = [
+            candle(100.0, 101.0, 99.0, 100.0),
+            candle(100.0, 101.0, 89.0, 90.0),
+        ];
+        let trades = simulate_long_with_stops(
+            &candles,
+            &[true, false],
+            &[Some(90.0), None],
+            HistoricalConfig {
+                execution: ExecutionModel::SignalClose,
+                stop_loss_pct: 1.0,
+                target_pct: 10.0,
+                max_holding_bars: 5,
+                commission_pct: 0.0,
+                slippage_pct: 0.0,
+            },
+        );
+        assert_eq!(trades.len(), 1);
+        assert_eq!(trades[0].stop, 90.0);
+        assert_eq!(trades[0].reason, ExitReason::Stop);
+    }
+
+    #[test]
+    fn portfolio_allocator_obeys_capacity_and_releases_cash_on_exit() {
+        let ledger = allocate_portfolio(
+            &[(1, 3, 10.0), (2, 4, 5.0), (3, 5, 10.0)],
+            PortfolioConfig {
+                initial_capital: 1_000.0,
+                position_size_pct: 50.0,
+                max_concurrent_positions: 1,
+            },
+        );
+        assert_eq!(ledger.accepted_trades, 2);
+        assert_eq!(ledger.rejected_for_capacity, 1);
+        assert_eq!(ledger.max_open_positions, 1);
+        assert!(ledger.equity.last().is_some_and(|(_, value)| *value > 1_000.0));
     }
 }
