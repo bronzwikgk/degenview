@@ -67,6 +67,8 @@ struct Task {
     priority: Priority,
     branch: String,
     parent: Option<u64>,
+    #[serde(default)]
+    due_date: String,
     created_ms: i64,
     updated_ms: i64,
 }
@@ -94,6 +96,7 @@ pub(super) struct ProjectsPane {
     selected: Option<u64>,
     new_project: String,
     new_task: String,
+    filter: String,
     notice: Option<String>,
 }
 impl ProjectsPane {
@@ -120,6 +123,11 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
     ui.horizontal(|ui| {
         ui.heading("Projects");
         ui.label("Local development tracker");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut pane.filter).hint_text("Filter projects or tasks"),
+            );
+        });
     });
     ui.separator();
     ui.horizontal(|ui| {
@@ -146,6 +154,16 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
     ui.columns(2, |columns| {
         egui::ScrollArea::vertical().show(&mut columns[0], |ui| {
             for project in &pane.data.projects {
+                let needle = pane.filter.trim().to_ascii_lowercase();
+                if !needle.is_empty()
+                    && !project.name.to_ascii_lowercase().contains(&needle)
+                    && !project
+                        .tasks
+                        .iter()
+                        .any(|task| task.title.to_ascii_lowercase().contains(&needle))
+                {
+                    continue;
+                }
                 let selected = pane.selected == Some(project.id);
                 if ui
                     .selectable_label(
@@ -188,6 +206,12 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
                             .changed();
                     }
                 });
+            if ui.small_button("Delete project").clicked() {
+                pane.selected = None;
+                project.status = Status::Blocked;
+                project.name = "__DELETE__".to_owned();
+                changed = true;
+            }
         });
         columns[1].separator();
         columns[1].heading("Tasks");
@@ -203,6 +227,7 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
                     priority: Priority::Normal,
                     branch: project.branch.clone(),
                     parent: None,
+                    due_date: String::new(),
                     created_ms: now,
                     updated_ms: now,
                 });
@@ -210,6 +235,11 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
                 changed = true;
             }
         });
+        let parent_choices: Vec<(u64, String)> = project
+            .tasks
+            .iter()
+            .map(|task| (task.id, task.title.clone()))
+            .collect();
         let mut remove = None;
         for (index, task) in project.tasks.iter_mut().enumerate() {
             columns[1].group(|ui| {
@@ -247,6 +277,28 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
                     }
                 });
                 changed |= ui.text_edit_singleline(&mut task.branch).changed();
+                ui.horizontal(|ui| {
+                    ui.label("Due");
+                    changed |= ui.text_edit_singleline(&mut task.due_date).changed();
+                    ui.label("Parent");
+                    egui::ComboBox::from_id_salt(("task-parent", task.id))
+                        .selected_text(
+                            task.parent
+                                .map_or("None".to_owned(), |parent| format!("#{parent}")),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut task.parent, None, "None");
+                            for (candidate_id, candidate_title) in &parent_choices {
+                                if *candidate_id != task.id {
+                                    ui.selectable_value(
+                                        &mut task.parent,
+                                        Some(*candidate_id),
+                                        format!("#{candidate_id} {candidate_title}"),
+                                    );
+                                }
+                            }
+                        });
+                });
                 changed |= ui
                     .add(
                         egui::TextEdit::multiline(&mut task.description)
@@ -264,6 +316,17 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
             project.updated_ms = now_ms();
         }
     });
+    if pane
+        .data
+        .projects
+        .iter()
+        .any(|project| project.name == "__DELETE__")
+    {
+        pane.data
+            .projects
+            .retain(|project| project.name != "__DELETE__");
+        changed = true;
+    }
     if changed {
         if let Err(error) = lock(store).set_setting(KEY, &pane.data) {
             pane.notice = Some(error.to_string());
@@ -284,6 +347,7 @@ fn starter_projects() -> Projects {
         priority: Priority::High,
         branch: branch.to_owned(),
         parent: None,
+        due_date: String::new(),
         created_ms: now,
         updated_ms: now,
     };

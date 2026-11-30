@@ -21,6 +21,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 const SCREENER_QUERIES_KEY: &str = "screener.local_nse.queries";
 const TURNOVER_TEMPLATE_NAME: &str = "Turnover: 3M + Current + 6W";
 const TURNOVER_TEMPLATE: &str = "month_turnover(0) > 200000000 AND month_turnover(1) > 100000000 AND month_turnover(2) > 100000000 AND month_turnover(3) > 100000000 AND avg_week_turnover(6) > 50000000";
+const TIER1_TEMPLATE_NAME: &str = "Tier 1 High-Elasticity Swing Leaders";
+const TIER1_TEMPLATE: &str = "month_turnover(0) > 150000000 AND avg_week_turnover(4) > 50000000 AND atr_pct(14) >= 2.65 AND range_position_pct(100) >= 75";
+const TIER2_TEMPLATE_NAME: &str = "Steady Trend Expansion (Tier 2)";
+const TIER2_TEMPLATE: &str = "month_turnover(0) > 200000000 AND atr_pct(14) >= 2.20 AND atr_pct(14) < 2.65 AND close >= highest(high,100) * 0.88";
 
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 struct SavedScreenerQuery {
@@ -43,6 +47,9 @@ struct ScanMatch {
     close: f64,
     return_5: Option<f64>,
     rsi_14: Option<f64>,
+    atr_pct_14: Option<f64>,
+    range_position_100: Option<f64>,
+    avg_turnover_20: Option<f64>,
     volume: f64,
 }
 
@@ -54,6 +61,9 @@ enum ScreenerSort {
     Return5,
     Rsi14,
     Volume,
+    AtrPct14,
+    RangePosition100,
+    AvgTurnover20,
 }
 
 #[derive(Default)]
@@ -108,6 +118,18 @@ fn scan_local_nse(query: String, progress: Arc<ScanProgress>) -> ScanReport {
                     ),
                     rsi_14: crate::model::screener::value(
                         &crate::model::screener::Field::Rsi(14),
+                        &bars,
+                    ),
+                    atr_pct_14: crate::model::screener::value(
+                        &crate::model::screener::Field::AtrPct(14),
+                        &bars,
+                    ),
+                    range_position_100: crate::model::screener::value(
+                        &crate::model::screener::Field::RangePositionPct(100),
+                        &bars,
+                    ),
+                    avg_turnover_20: crate::model::screener::value(
+                        &crate::model::screener::Field::AvgTurnover(20),
                         &bars,
                     ),
                     volume: last.volume,
@@ -325,16 +347,26 @@ impl ChartWorkspace {
         self.watchlist_pane.saved_screens = lock(&self.store)
             .setting(SCREENER_QUERIES_KEY)
             .unwrap_or_default();
-        if !self
-            .watchlist_pane
-            .saved_screens
-            .iter()
-            .any(|query| query.name == TURNOVER_TEMPLATE_NAME)
-        {
-            self.watchlist_pane.saved_screens.push(SavedScreenerQuery {
-                name: TURNOVER_TEMPLATE_NAME.to_owned(),
-                text: TURNOVER_TEMPLATE.to_owned(),
-            });
+        let mut added = false;
+        for (name, text) in [
+            (TURNOVER_TEMPLATE_NAME, TURNOVER_TEMPLATE),
+            (TIER1_TEMPLATE_NAME, TIER1_TEMPLATE),
+            (TIER2_TEMPLATE_NAME, TIER2_TEMPLATE),
+        ] {
+            if !self
+                .watchlist_pane
+                .saved_screens
+                .iter()
+                .any(|query| query.name == name)
+            {
+                self.watchlist_pane.saved_screens.push(SavedScreenerQuery {
+                    name: name.to_owned(),
+                    text: text.to_owned(),
+                });
+                added = true;
+            }
+        }
+        if added {
             self.persist_screener_queries();
         }
     }
@@ -548,6 +580,18 @@ impl ChartWorkspace {
                     .unwrap_or(f64::NEG_INFINITY)
                     .total_cmp(&b.rsi_14.unwrap_or(f64::NEG_INFINITY)),
                 ScreenerSort::Volume => a.volume.total_cmp(&b.volume),
+                ScreenerSort::AtrPct14 => a
+                    .atr_pct_14
+                    .unwrap_or(f64::NEG_INFINITY)
+                    .total_cmp(&b.atr_pct_14.unwrap_or(f64::NEG_INFINITY)),
+                ScreenerSort::RangePosition100 => a
+                    .range_position_100
+                    .unwrap_or(f64::NEG_INFINITY)
+                    .total_cmp(&b.range_position_100.unwrap_or(f64::NEG_INFINITY)),
+                ScreenerSort::AvgTurnover20 => a
+                    .avg_turnover_20
+                    .unwrap_or(f64::NEG_INFINITY)
+                    .total_cmp(&b.avg_turnover_20.unwrap_or(f64::NEG_INFINITY)),
             });
             if self.watchlist_pane.screener_descending {
                 rows.reverse();
@@ -559,6 +603,9 @@ impl ChartWorkspace {
                     ("5D %", ScreenerSort::Return5),
                     ("RSI 14", ScreenerSort::Rsi14),
                     ("Volume", ScreenerSort::Volume),
+                    ("ATR %", ScreenerSort::AtrPct14),
+                    ("Range %", ScreenerSort::RangePosition100),
+                    ("Avg ₹", ScreenerSort::AvgTurnover20),
                 ] {
                     if ui.small_button(title).clicked() {
                         if self.watchlist_pane.screener_sort == column {
@@ -590,6 +637,18 @@ impl ChartWorkspace {
                                         .map_or("—".to_owned(), |value| format!("{value:.1}")),
                                 );
                                 ui.label(format!("{:.0}", row.volume));
+                                ui.label(
+                                    row.atr_pct_14
+                                        .map_or("—".to_owned(), |value| format!("{value:.2}%")),
+                                );
+                                ui.label(
+                                    row.range_position_100
+                                        .map_or("—".to_owned(), |value| format!("{value:.1}%")),
+                                );
+                                ui.label(
+                                    row.avg_turnover_20
+                                        .map_or("—".to_owned(), |value| format!("{value:.0}")),
+                                );
                                 ui.end_row();
                             }
                         });

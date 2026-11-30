@@ -59,6 +59,8 @@ pub enum PriceSource {
 pub enum Operand {
     Number(f64),
     Field(Field),
+    /// A field multiplied by a numeric constant, e.g. `highest(high,100) * 0.88`.
+    Scaled(Field, f64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -224,15 +226,31 @@ fn parse_clause(text: &str) -> Result<Clause, QueryError> {
     if left.is_empty() || right.is_empty() {
         return Err(QueryError::Invalid(text.to_owned()));
     }
-    let right = match right.parse::<f64>() {
-        Ok(value) if value.is_finite() => Operand::Number(value),
-        _ => Operand::Field(parse_field(right)?),
-    };
+    let right = parse_operand(right)?;
     Ok(Clause {
         left: parse_field(left)?,
         comparison,
         right,
     })
+}
+
+fn parse_operand(text: &str) -> Result<Operand, QueryError> {
+    if let Ok(value) = text.parse::<f64>()
+        && value.is_finite()
+    {
+        return Ok(Operand::Number(value));
+    }
+    if let Some((field, multiplier)) = text.rsplit_once('*') {
+        let multiplier = multiplier
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| QueryError::Value)?;
+        if !multiplier.is_finite() {
+            return Err(QueryError::Value);
+        }
+        return Ok(Operand::Scaled(parse_field(field.trim())?, multiplier));
+    }
+    Ok(Operand::Field(parse_field(text)?))
 }
 
 fn parse_field(text: &str) -> Result<Field, QueryError> {
@@ -244,27 +262,27 @@ fn parse_field(text: &str) -> Result<Field, QueryError> {
         "close" => Ok(Field::Close),
         "volume" => Ok(Field::Volume),
         _ => {
-            for (name, make) in [
-                ("return", Field::Return as fn(usize) -> Field),
-                ("change_pct", Field::Return),
-                ("perf_pct", Field::Return),
-                ("sma", Field::Sma),
-                ("ema", Field::Ema),
-                ("rsi", Field::Rsi),
-                ("month_turnover", Field::MonthTurnover),
-                ("avg_week_turnover", Field::AvgWeekTurnover),
-                ("atr_pct", Field::AtrPct),
-                ("weekly_atr_pct", Field::WeeklyAtrPct),
-                ("range_position_pct", Field::RangePositionPct),
-                ("turnover", Field::Turnover),
-                ("avg_turnover", Field::AvgTurnover),
+            for (name, make, permits_zero) in [
+                ("return", Field::Return as fn(usize) -> Field, false),
+                ("change_pct", Field::Return, false),
+                ("perf_pct", Field::Return, false),
+                ("sma", Field::Sma, false),
+                ("ema", Field::Ema, false),
+                ("rsi", Field::Rsi, false),
+                ("month_turnover", Field::MonthTurnover, true),
+                ("avg_week_turnover", Field::AvgWeekTurnover, false),
+                ("atr_pct", Field::AtrPct, false),
+                ("weekly_atr_pct", Field::WeeklyAtrPct, false),
+                ("range_position_pct", Field::RangePositionPct, false),
+                ("turnover", Field::Turnover, false),
+                ("avg_turnover", Field::AvgTurnover, false),
             ] {
                 if let Some(period) = lower
                     .strip_prefix(&format!("{name}("))
                     .and_then(|rest| rest.strip_suffix(')'))
                 {
                     let period = period.trim().parse().map_err(|_| QueryError::Period)?;
-                    return (period > 0)
+                    return (permits_zero || period > 0)
                         .then_some(make(period))
                         .ok_or(QueryError::Period);
                 }
@@ -307,6 +325,9 @@ pub fn matches(expression: &Expression, bars: &[Kline]) -> bool {
             let right = match &clause.right {
                 Operand::Number(value) => Some(*value),
                 Operand::Field(field) => value(field, bars),
+                Operand::Scaled(field, multiplier) => {
+                    value(field, bars).map(|value| value * multiplier)
+                }
             };
             right.is_some_and(|right| match clause.comparison {
                 Comparison::Greater => left > right,
@@ -328,6 +349,7 @@ pub fn required_bars(expression: &Expression) -> usize {
         .flat_map(|clause| {
             std::iter::once(&clause.left).chain(match &clause.right {
                 Operand::Field(field) => Some(field),
+                Operand::Scaled(field, _) => Some(field),
                 Operand::Number(_) => None,
             })
         })
@@ -584,6 +606,15 @@ mod tests {
     #[test]
     fn rejects_empty_period() {
         assert_eq!(parse("close > ema(0)").unwrap_err(), QueryError::Period);
+    }
+
+    #[test]
+    fn current_calendar_month_turnover_accepts_zero_age() {
+        assert_eq!(parse("month_turnover(0) > 0").unwrap().any_of.len(), 1);
+        assert_eq!(
+            parse("avg_turnover(0) > 0").unwrap_err(),
+            QueryError::Period
+        );
     }
 
     #[test]
