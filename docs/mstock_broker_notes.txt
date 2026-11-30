@@ -9,6 +9,9 @@ This notes the addition of mstock broker type to the DegenView fork.
   separate Type A and Type B identities. DegenView does not retain a password, OTP, or TOTP.
 - Implemented reads: fund summary, order book, positions and holdings. Type-specific endpoint
   paths and authentication headers are selected by the module.
+- Settings → Brokers now includes an m.Stock read-only card. Choose Type A or Type B, enter an
+  API key and current access token, and use **Test read-only connection**. A successful funds
+  read is saved to the secure store; the fields are cleared immediately afterwards.
 - Existing live broker infrastructure still uses the external `degenview-brokers` crate, which
   currently registers Coinbase only. m.Stock is intentionally **not** shown as a live-order
   broker yet: no order placement, amend/cancel, or fund transfer request has been implemented.
@@ -19,15 +22,11 @@ This notes the addition of mstock broker type to the DegenView fork.
 Implement a tested m.Stock adapter in `degenview-brokers` and register it there. The app must not
 pretend a read-only session is capable of placing orders.
 
-### 2. Connection UI (future)
-Add a Settings card which asks only for the API key and access token, saves through the existing
-secret-store functions, and calls the read-only account check.
-
-### 3. Paper mirroring (future)
+### 2. Paper mirroring (future)
 Map a read-only m.Stock account and fills into the paper-trading ledger. This must not send an
 order to m.Stock.
 
-### 4. Live trading (separate approved phase)
+### 3. Live trading (separate approved phase)
 Add draft conversion, explicit confirmation, pre-flight checks and a live broker adapter only
 after the read-only UI has been tested with a local account. There is no MCP path to trade.
 

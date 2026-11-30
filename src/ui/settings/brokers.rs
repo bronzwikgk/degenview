@@ -38,6 +38,7 @@ pub struct BrokersState {
     forms: HashMap<&'static str, BrokerForm>,
     /// Which broker cards are unfolded; none until the user folds one either way.
     open: HashMap<&'static str, Option<bool>>,
+    mstock: MstockForm,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +58,37 @@ struct BrokerForm {
     operation: Option<(KeyOperation, Operation)>,
     /// What the key may do, as last checked, shown until the connection reports its own.
     checked: Option<Permissions>,
+}
+
+/// The m.Stock page is deliberately independent from the generic live-broker registry.  Until a
+/// full adapter exists it can verify and save a read-only session, but cannot expose a trade path.
+#[derive(Default)]
+struct MstockForm {
+    kind: MstockKind,
+    api_key: String,
+    access_token: String,
+    checking:
+        Option<Pending<Result<crate::service::mstock::FundSummary, crate::service::mstock::Error>>>,
+    saving: Option<Pending<Result<(), crate::service::mstock::Error>>>,
+    removing: Option<Pending<Result<(), crate::service::mstock::Error>>>,
+    summary: Option<crate::service::mstock::FundSummary>,
+    status: Option<StatusMessage>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum MstockKind {
+    #[default]
+    TypeA,
+    TypeB,
+}
+
+impl MstockKind {
+    const fn connection(self) -> crate::service::mstock::ConnectionKind {
+        match self {
+            Self::TypeA => crate::service::mstock::ConnectionKind::TypeA,
+            Self::TypeB => crate::service::mstock::ConnectionKind::TypeB,
+        }
+    }
 }
 
 // ---- Rules ---------------------------------------------------------------------------------------
@@ -219,6 +251,8 @@ pub fn body(
         broker_card(ui, hub, broker, form, open);
         ui.add_space(10.0);
     }
+    mstock_card(ui, &mut state.mstock);
+    ui.add_space(10.0);
     let paper = paper_choices(ui, hub);
     ui.add_space(14.0);
     ui.horizontal_top(|ui| {
@@ -236,6 +270,166 @@ pub fn body(
         );
     });
     paper
+}
+
+fn mstock_card(ui: &mut egui::Ui, form: &mut MstockForm) {
+    poll_mstock(form);
+    if form.checking.is_some() || form.saving.is_some() || form.removing.is_some() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(150));
+    }
+    let saved = crate::service::mstock::is_configured(form.kind.connection());
+    titled_group(ui, "m.Stock — read-only account access", |ui| {
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(kit::text(
+            "Checks funds, holdings, positions and order book. This integration cannot place, modify, cancel, or transfer anything.",
+            kit::size::BODY,
+            kit::REGULAR,
+            theme::text_secondary(),
+        )).wrap());
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label(kit::text(
+                "API connection",
+                kit::size::BODY,
+                kit::SEMIBOLD,
+                theme::text_primary(),
+            ));
+            ui.radio_value(&mut form.kind, MstockKind::TypeA, "Type A");
+            ui.radio_value(&mut form.kind, MstockKind::TypeB, "Type B");
+        });
+        ui.add_space(8.0);
+        field(
+            ui,
+            "API key",
+            Some("Stored only in Windows Credential Manager"),
+            "",
+            &mut form.api_key,
+            true,
+        );
+        ui.add_space(8.0);
+        field(
+            ui,
+            "Access token",
+            Some("Short-lived m.Stock session token"),
+            "",
+            &mut form.access_token,
+            true,
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let busy = form.checking.is_some() || form.saving.is_some() || form.removing.is_some();
+            let complete = !form.api_key.trim().is_empty() && !form.access_token.trim().is_empty();
+            if kit::sheet_button(ui, "Test read-only connection", false, !busy && complete)
+                .clicked()
+            {
+                let kind = form.kind.connection();
+                let credentials = crate::service::mstock::SessionCredentials {
+                    api_key: form.api_key.trim().to_owned(),
+                    access_token: form.access_token.trim().to_owned(),
+                };
+                form.status = None;
+                form.checking = Some(crate::service::work_queue::start(
+                    Some(ui.ctx()),
+                    move || crate::service::mstock::fund_summary_with(kind, &credentials),
+                ));
+            }
+            if form.checking.is_some() || form.saving.is_some() || form.removing.is_some() {
+                ui.add(LoadingIndicator::new().size(14.0));
+            }
+            if saved && destructive_button(ui, "Remove saved session").clicked() && !busy {
+                let kind = form.kind.connection();
+                form.removing = Some(crate::service::work_queue::start(
+                    Some(ui.ctx()),
+                    move || crate::service::mstock::remove_session(kind),
+                ));
+            }
+        });
+        if let Some(summary) = &form.summary {
+            ui.add_space(8.0);
+            let cash = summary
+                .available_cash
+                .map_or("—".to_owned(), |v| format!("{v:.2}"));
+            let margin = summary
+                .available_margin
+                .map_or("—".to_owned(), |v| format!("{v:.2}"));
+            value_row(ui, "Available cash", &cash, theme::text_secondary(), None);
+            value_row(
+                ui,
+                "Available margin",
+                &margin,
+                theme::text_secondary(),
+                None,
+            );
+        }
+        if let Some(status) = &form.status {
+            ui.add_space(8.0);
+            status_message(ui, &status.text, status.is_error);
+        }
+        ui.add_space(8.0);
+        muted(
+            ui,
+            "Generate an API key and session token through m.Stock. Do not enter your password, OTP, or TOTP here.",
+        );
+    });
+}
+
+fn poll_mstock(form: &mut MstockForm) {
+    let checked = form
+        .checking
+        .as_mut()
+        .and_then(|check| check.poll_or(|| Err(crate::service::mstock::Error::Network)));
+    if let Some(result) = checked {
+        form.checking = None;
+        match result {
+            Ok(summary) => {
+                form.summary = Some(summary);
+                let kind = form.kind.connection();
+                let credentials = crate::service::mstock::SessionCredentials {
+                    api_key: std::mem::take(&mut form.api_key),
+                    access_token: std::mem::take(&mut form.access_token),
+                };
+                form.saving = Some(crate::service::work_queue::start(None, move || {
+                    crate::service::mstock::save_session(kind, credentials)
+                }));
+                form.status = Some(StatusMessage::ok(
+                    "Read-only connection verified; saving the session securely…",
+                ));
+            }
+            Err(error) => {
+                form.status = Some(StatusMessage::error(format!(
+                    "Read-only check failed: {error}"
+                )))
+            }
+        }
+    }
+    let saved = form
+        .saving
+        .as_mut()
+        .and_then(|save| save.poll_or(|| Err(crate::service::mstock::Error::Network)));
+    if let Some(result) = saved {
+        form.saving = None;
+        form.status = Some(match result {
+            Ok(()) => StatusMessage::ok("Read-only m.Stock session saved securely."),
+            Err(error) => StatusMessage::error(format!(
+                "Verified, but the session could not be saved: {error}"
+            )),
+        });
+    }
+    let removed = form
+        .removing
+        .as_mut()
+        .and_then(|remove| remove.poll_or(|| Err(crate::service::mstock::Error::Network)));
+    if let Some(result) = removed {
+        form.removing = None;
+        form.summary = None;
+        form.status = Some(match result {
+            Ok(()) => StatusMessage::ok("Saved m.Stock session removed from this computer."),
+            Err(error) => {
+                StatusMessage::error(format!("Could not remove the saved session: {error}"))
+            }
+        });
+    }
 }
 
 /// How paper trading behaves on this Mac; the new choices when the user changed them.

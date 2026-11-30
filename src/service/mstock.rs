@@ -178,7 +178,16 @@ pub fn read(kind: ConnectionKind, resource: ReadResource) -> Result<Value, Error
 }
 
 pub fn fund_summary(kind: ConnectionKind) -> Result<FundSummary, Error> {
-    let value = read(kind, ReadResource::FundSummary)?;
+    let credentials = saved_credentials(kind)?;
+    fund_summary_with(kind, &credentials)
+}
+
+/// Tests a just-entered session before it is written to secure storage.
+pub fn fund_summary_with(
+    kind: ConnectionKind,
+    credentials: &SessionCredentials,
+) -> Result<FundSummary, Error> {
+    let value = read_with(kind, ReadResource::FundSummary, credentials)?;
     Ok(FundSummary {
         available_cash: number(
             &value,
