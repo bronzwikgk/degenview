@@ -97,6 +97,7 @@ pub(super) struct ProjectsPane {
     new_project: String,
     new_task: String,
     filter: String,
+    pending_delete: Option<u64>,
     notice: Option<String>,
 }
 impl ProjectsPane {
@@ -207,10 +208,7 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
                     }
                 });
             if ui.small_button("Delete project").clicked() {
-                pane.selected = None;
-                project.status = Status::Blocked;
-                project.name = "__DELETE__".to_owned();
-                changed = true;
+                pane.pending_delete = Some(project.id);
             }
         });
         columns[1].separator();
@@ -242,6 +240,7 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
             .collect();
         let mut remove = None;
         for (index, task) in project.tasks.iter_mut().enumerate() {
+            let before = serde_json::to_string(task).unwrap_or_default();
             columns[1].group(|ui| {
                 ui.horizontal(|ui| {
                     let mut done = task.status == Status::Done;
@@ -307,6 +306,9 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
                     )
                     .changed();
             });
+            if serde_json::to_string(task).unwrap_or_default() != before {
+                task.updated_ms = now_ms();
+            }
         }
         if let Some(index) = remove {
             project.tasks.remove(index);
@@ -316,16 +318,26 @@ pub(super) fn show(ui: &mut egui::Ui, pane: &mut ProjectsPane, store: &SharedSto
             project.updated_ms = now_ms();
         }
     });
-    if pane
-        .data
-        .projects
-        .iter()
-        .any(|project| project.name == "__DELETE__")
-    {
-        pane.data
-            .projects
-            .retain(|project| project.name != "__DELETE__");
-        changed = true;
+    if let Some(id) = pane.pending_delete {
+        match crate::ui::kit::confirm(
+            ui.ctx(),
+            egui::Id::new(("delete-project", id)),
+            &crate::ui::kit::Confirm {
+                icon: crate::ui::icons::Icon::Trash,
+                title: "Delete project?",
+                message: "This removes the project and all of its local tasks. It cannot be undone.",
+                destructive: "Delete project",
+            },
+        ) {
+            Some(crate::ui::kit::ConfirmOutcome::Confirmed) => {
+                pane.data.projects.retain(|project| project.id != id);
+                pane.selected = None;
+                pane.pending_delete = None;
+                changed = true;
+            }
+            Some(crate::ui::kit::ConfirmOutcome::Cancelled) => pane.pending_delete = None,
+            None => {}
+        }
     }
     if changed {
         if let Err(error) = lock(store).set_setting(KEY, &pane.data) {

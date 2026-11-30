@@ -93,7 +93,9 @@ fn scan_local_nse(query: String, progress: Arc<ScanProgress>) -> ScanReport {
         }
     };
     progress.total.store(symbols.len(), Ordering::Relaxed);
-    let bars_needed = crate::model::screener::required_bars(&expression).max(2) as u32;
+    // Standard result columns include 100-bar range position and 14-week ATR; fetch enough
+    // history for those columns even when the filtering expression itself is short.
+    let bars_needed = crate::model::screener::required_bars(&expression).max(110) as u32;
     let mut report = ScanReport::default();
     for symbol in symbols {
         if progress.cancelled.load(Ordering::Relaxed) {
