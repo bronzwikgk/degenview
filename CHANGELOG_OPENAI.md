@@ -76,11 +76,16 @@ All changes made by AI agents will be recorded here with timestamps, reasons, an
   - `src/model/market/source.rs`: `provides_volume()` already includes `Self::Yahoo`; compilation errors resolved
   - `CHANGELOG_OPENAI.md`: Documents all changes with timestamps, reasons, and file locations
 
-## Entry 9 - MStock Broker Integration
-- **Timestamp**: 2026-11-21 HH:MM
-- **Change**: Added `mstock` broker type integration with connection management, account handling, and order placement support
-- **Why**: Enable support for mstock brokerage platform, extending the existing broker infrastructure to support additional trading venues
-- **Location**: `src/host/broker/mod.rs`: Added `mstock` broker type enumeration and connection handling; `src/service/keychain/broker_secrets.rs`: Added mstock credential storage; `src/app/mod.rs`: BrokerHost initialization with mstock support; `src/workplace/trade/broker.rs`: mstock order placement logic
+## Entry 9 - m.Stock Read-only Session Integration
+- **Timestamp**: 2026-11-30
+- **Change**: Added separate Type A and Type B m.Stock read-only session clients and a Settings → Brokers card for testing, securely saving, and removing a session. The UI tests a fund-summary request before it stores credentials.
+- **Why**: Enable local verification of m.Stock account connectivity without exposing passwords, OTP/TOTP, tokens, or a live order path.
+- **Location**:
+  - `src/service/mstock.rs`: Type A/Type B endpoint and header handling; read-only funds, order-book, positions, and holdings APIs; secure credential conversion.
+  - `src/ui/settings/brokers.rs`: m.Stock Type A/Type B selection, connection test, secure save/remove control, and fund-summary display.
+  - `docs/mstock_broker_notes.txt`: Scope, safety boundary, current state, and next phases.
+- **Safety boundary**: No placement, amend, cancellation, transfer, paper mirroring, or MCP trading function is implemented. The existing generic live-broker registry still supports Coinbase only.
+- **Commits**: `569ec7d9` (read-only client), `4456d0af` (Settings card).
 --
 
 ## Entry 10 - Projects Tracker and New Tab Navigation
