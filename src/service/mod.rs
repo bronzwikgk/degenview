@@ -8,6 +8,9 @@ pub mod keychain;
 pub mod liquidation;
 pub mod llm;
 pub mod market;
+/// Read-only m.Stock account integration.  It is deliberately separate from the live-order
+/// broker registry until an adapter has been tested against the broker's API.
+pub mod mstock;
 pub mod net;
 pub mod portfolio;
 pub mod snapshot;

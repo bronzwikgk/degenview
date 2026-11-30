@@ -3,29 +3,33 @@ MStock Broker Integration - Implementation Notes
 This notes the addition of mstock broker type to the DegenView fork.
 
 ## Current Status
-- mstock broker type NOT currently in the codebase
-- Existing broker infrastructure uses `degenview-brokers` crate
-- Coinbase broker is the primary supported broker
+- Read-only m.Stock session support now exists in `src/service/mstock.rs` for both Type A and
+  Type B.
+- The API key and short-lived access token are held only in the OS credential store, under
+  separate Type A and Type B identities. DegenView does not retain a password, OTP, or TOTP.
+- Implemented reads: fund summary, order book, positions and holdings. Type-specific endpoint
+  paths and authentication headers are selected by the module.
+- Existing live broker infrastructure still uses the external `degenview-brokers` crate, which
+  currently registers Coinbase only. m.Stock is intentionally **not** shown as a live-order
+  broker yet: no order placement, amend/cancel, or fund transfer request has been implemented.
 
 ## What Needs to be Added
 
-### 1. Broker Type Enum (src/host/broker/mod.rs)
-Add `mstock` to the broker types list, similar to how Coinbase is handled.
+### 1. Broker adapter (future)
+Implement a tested m.Stock adapter in `degenview-brokers` and register it there. The app must not
+pretend a read-only session is capable of placing orders.
 
-### 2. Credential Storage (src/service/keychain/broker_secrets.rs)
-Add mstock secret key format and storage/retrieval methods.
+### 2. Connection UI (future)
+Add a Settings card which asks only for the API key and access token, saves through the existing
+secret-store functions, and calls the read-only account check.
 
-### 3. BrokerHost Initialization (src/host/broker/mod.rs)
-Add mstock to the list of brokers that BrokerHost can produce/manage.
+### 3. Paper mirroring (future)
+Map a read-only m.Stock account and fills into the paper-trading ledger. This must not send an
+order to m.Stock.
 
-### 4. Order Placement (src/workplace/trade/broker.rs)
-Add mstock-specific order draft conversion and placement logic.
-
-### 5. UI Integration (src/workplace/trade/sheet.rs)
-Add mstock account selection and order submission UI.
-
-### 6. MCP Integration (src/host/mcp/)
-Add mstock-related MCP commands if needed for agent control.
+### 4. Live trading (separate approved phase)
+Add draft conversion, explicit confirmation, pre-flight checks and a live broker adapter only
+after the read-only UI has been tested with a local account. There is no MCP path to trade.
 
 ## Implementation Pattern (based on Coinbase)
 
