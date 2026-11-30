@@ -28,10 +28,31 @@ pub enum Field {
     Sma(usize),
     Ema(usize),
     Rsi(usize),
+    /// Simple moving average of True Range, divided by the latest close and expressed in percent.
+    AtrPct(usize),
+    /// ATR percent over calendar-week candles built from the daily local series.
+    WeeklyAtrPct(usize),
+    /// Rolling highest / lowest of a permitted OHLC source.
+    Highest(PriceSource, usize),
+    Lowest(PriceSource, usize),
+    /// Latest close's 0-100 position inside its rolling high/low range.
+    RangePositionPct(usize),
+    /// Sum of close × volume over the most recent N daily bars.
+    Turnover(usize),
+    /// Mean daily close × volume over the most recent N daily bars.
+    AvgTurnover(usize),
     /// Calendar month turnover, where 0 is the month containing the latest daily bar.
     MonthTurnover(usize),
     /// Mean calendar-week turnover across the most recent N weeks, including the latest bar's week.
     AvgWeekTurnover(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PriceSource {
+    Open,
+    High,
+    Low,
+    Close,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,7 +107,8 @@ fn parse_dnf(text: &str) -> Result<Vec<Vec<Clause>>, QueryError> {
     let or_parts = split_keyword_depth(text, "OR")?;
     if or_parts.len() > 1 {
         return or_parts.into_iter().try_fold(Vec::new(), |mut all, part| {
-            all.extend(parse_dnf(part)?); Ok(all)
+            all.extend(parse_dnf(part)?);
+            Ok(all)
         });
     }
     let and_parts = split_keyword_depth(text, "AND")?;
@@ -94,9 +116,16 @@ fn parse_dnf(text: &str) -> Result<Vec<Vec<Clause>>, QueryError> {
         let mut combined = vec![Vec::new()];
         for part in and_parts {
             let right = parse_dnf(part)?;
-            combined = combined.into_iter().flat_map(|left| right.iter().map(move |group| {
-                let mut next = left.clone(); next.extend(group.clone()); next
-            })).collect();
+            combined = combined
+                .into_iter()
+                .flat_map(|left| {
+                    right.iter().map(move |group| {
+                        let mut next = left.clone();
+                        next.extend(group.clone());
+                        next
+                    })
+                })
+                .collect();
         }
         return Ok(combined);
     }
@@ -106,28 +135,61 @@ fn parse_dnf(text: &str) -> Result<Vec<Vec<Clause>>, QueryError> {
 fn trim_group(mut text: &str) -> Result<&str, QueryError> {
     loop {
         let bytes = text.as_bytes();
-        if bytes.len() < 2 || !matches!(bytes[0], b'(' | b'[') { return Ok(text); }
-        let close = if bytes[0] == b'(' { b')' } else { b']' };
-        let mut depth = 0i32; let mut closes_at_end = false;
-        for (index, byte) in bytes.iter().enumerate() {
-            if *byte == bytes[0] { depth += 1; }
-            if *byte == close { depth -= 1; if depth == 0 { closes_at_end = index + 1 == bytes.len(); break; } }
+        if bytes.len() < 2 || !matches!(bytes[0], b'(' | b'[') {
+            return Ok(text);
         }
-        if !closes_at_end { return Ok(text); }
-        text = text[1..text.len()-1].trim();
-        if text.is_empty() { return Err(QueryError::Invalid("empty group".into())); }
+        let close = if bytes[0] == b'(' { b')' } else { b']' };
+        let mut depth = 0i32;
+        let mut closes_at_end = false;
+        for (index, byte) in bytes.iter().enumerate() {
+            if *byte == bytes[0] {
+                depth += 1;
+            }
+            if *byte == close {
+                depth -= 1;
+                if depth == 0 {
+                    closes_at_end = index + 1 == bytes.len();
+                    break;
+                }
+            }
+        }
+        if !closes_at_end {
+            return Ok(text);
+        }
+        text = text[1..text.len() - 1].trim();
+        if text.is_empty() {
+            return Err(QueryError::Invalid("empty group".into()));
+        }
     }
 }
 
 fn split_keyword_depth<'a>(text: &'a str, keyword: &str) -> Result<Vec<&'a str>, QueryError> {
-    let upper = text.to_ascii_uppercase(); let needle = format!(" {keyword} ");
-    let mut pieces = Vec::new(); let mut start = 0; let mut depth = 0i32;
+    let upper = text.to_ascii_uppercase();
+    let needle = format!(" {keyword} ");
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut depth = 0i32;
     for (index, byte) in upper.as_bytes().iter().enumerate() {
-        match *byte { b'(' | b'[' => depth += 1, b')' | b']' => { depth -= 1; if depth < 0 { return Err(QueryError::Invalid(text.into())); } }, _ => {} }
-        if depth == 0 && upper[index..].starts_with(&needle) { pieces.push(text[start..index].trim()); start = index + needle.len(); }
+        match *byte {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(QueryError::Invalid(text.into()));
+                }
+            }
+            _ => {}
+        }
+        if depth == 0 && upper[index..].starts_with(&needle) {
+            pieces.push(text[start..index].trim());
+            start = index + needle.len();
+        }
     }
-    if depth != 0 { return Err(QueryError::Invalid(text.into())); }
-    pieces.push(text[start..].trim()); Ok(pieces)
+    if depth != 0 {
+        return Err(QueryError::Invalid(text.into()));
+    }
+    pieces.push(text[start..].trim());
+    Ok(pieces)
 }
 
 fn split_keyword<'a>(text: &'a str, keyword: &str) -> Vec<&'a str> {
@@ -184,11 +246,18 @@ fn parse_field(text: &str) -> Result<Field, QueryError> {
         _ => {
             for (name, make) in [
                 ("return", Field::Return as fn(usize) -> Field),
+                ("change_pct", Field::Return),
+                ("perf_pct", Field::Return),
                 ("sma", Field::Sma),
                 ("ema", Field::Ema),
                 ("rsi", Field::Rsi),
                 ("month_turnover", Field::MonthTurnover),
                 ("avg_week_turnover", Field::AvgWeekTurnover),
+                ("atr_pct", Field::AtrPct),
+                ("weekly_atr_pct", Field::WeeklyAtrPct),
+                ("range_position_pct", Field::RangePositionPct),
+                ("turnover", Field::Turnover),
+                ("avg_turnover", Field::AvgTurnover),
             ] {
                 if let Some(period) = lower
                     .strip_prefix(&format!("{name}("))
@@ -197,6 +266,30 @@ fn parse_field(text: &str) -> Result<Field, QueryError> {
                     let period = period.trim().parse().map_err(|_| QueryError::Period)?;
                     return (period > 0)
                         .then_some(make(period))
+                        .ok_or(QueryError::Period);
+                }
+            }
+            for (name, make) in [
+                ("highest", Field::Highest as fn(PriceSource, usize) -> Field),
+                ("lowest", Field::Lowest as fn(PriceSource, usize) -> Field),
+            ] {
+                if let Some(arguments) = lower
+                    .strip_prefix(&format!("{name}("))
+                    .and_then(|rest| rest.strip_suffix(')'))
+                {
+                    let (source, period) = arguments
+                        .split_once(',')
+                        .ok_or_else(|| QueryError::Invalid(text.to_owned()))?;
+                    let source = match source.trim() {
+                        "open" => PriceSource::Open,
+                        "high" => PriceSource::High,
+                        "low" => PriceSource::Low,
+                        "close" => PriceSource::Close,
+                        _ => return Err(QueryError::Field(source.trim().to_owned())),
+                    };
+                    let period = period.trim().parse().map_err(|_| QueryError::Period)?;
+                    return (period > 0)
+                        .then_some(make(source, period))
                         .ok_or(QueryError::Period);
                 }
             }
@@ -244,8 +337,15 @@ pub fn required_bars(expression: &Expression) -> usize {
 }
 fn field_bars(field: &Field) -> usize {
     match field {
-        Field::Return(n) | Field::Rsi(n) => n + 1,
-        Field::Sma(n) | Field::Ema(n) => *n,
+        Field::Return(n) | Field::Rsi(n) | Field::AtrPct(n) => n + 1,
+        Field::Sma(n)
+        | Field::Ema(n)
+        | Field::Highest(_, n)
+        | Field::Lowest(_, n)
+        | Field::RangePositionPct(n)
+        | Field::Turnover(n)
+        | Field::AvgTurnover(n) => *n,
+        Field::WeeklyAtrPct(n) => n * 7 + 10,
         Field::MonthTurnover(n) => (n + 1) * 31 + 10,
         Field::AvgWeekTurnover(n) => n * 7 + 10,
         _ => 1,
@@ -267,9 +367,99 @@ pub fn value(field: &Field, bars: &[Kline]) -> Option<f64> {
         Field::Sma(period) => average(bars, period),
         Field::Ema(period) => ema(bars, period),
         Field::Rsi(period) => rsi_wilder(bars, period),
+        Field::AtrPct(period) => atr_pct(bars, period),
+        Field::WeeklyAtrPct(period) => weekly_atr_pct(bars, period),
+        Field::Highest(source, period) => rolling_extreme(bars, source, period, true),
+        Field::Lowest(source, period) => rolling_extreme(bars, source, period, false),
+        Field::RangePositionPct(period) => range_position_pct(bars, period),
+        Field::Turnover(period) => turnover_sum(bars, period),
+        Field::AvgTurnover(period) => turnover_sum(bars, period).map(|sum| sum / period as f64),
         Field::MonthTurnover(age) => month_turnover(bars, age),
         Field::AvgWeekTurnover(weeks) => avg_week_turnover(bars, weeks),
     }
+}
+
+fn source_value(bar: &Kline, source: PriceSource) -> f64 {
+    match source {
+        PriceSource::Open => bar.open,
+        PriceSource::High => bar.high,
+        PriceSource::Low => bar.low,
+        PriceSource::Close => bar.close,
+    }
+}
+
+fn rolling_extreme(bars: &[Kline], source: PriceSource, period: usize, high: bool) -> Option<f64> {
+    let slice = bars.get(bars.len().checked_sub(period)?..)?;
+    Some(slice.iter().map(|bar| source_value(bar, source)).fold(
+        if high {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        },
+        |current, value| {
+            if high {
+                current.max(value)
+            } else {
+                current.min(value)
+            }
+        },
+    ))
+}
+
+fn atr_pct(bars: &[Kline], period: usize) -> Option<f64> {
+    let start = bars.len().checked_sub(period + 1)?;
+    let tr = bars[start..]
+        .windows(2)
+        .map(|pair| {
+            let previous = pair[0].close;
+            let current = &pair[1];
+            (current.high - current.low)
+                .max((current.high - previous).abs())
+                .max((current.low - previous).abs())
+        })
+        .sum::<f64>()
+        / period as f64;
+    (bars.last()?.close != 0.0).then_some(tr / bars.last()?.close * 100.0)
+}
+
+fn week_key(ms: i64) -> i64 {
+    let day = ms.div_euclid(86_400_000);
+    (day - (day + 3).rem_euclid(7)) / 7
+}
+
+fn weekly_bars(bars: &[Kline]) -> Vec<Kline> {
+    let mut weeks: Vec<Kline> = Vec::new();
+    for bar in bars {
+        if weeks
+            .last()
+            .is_none_or(|week| week_key(week.close_time) != week_key(bar.close_time))
+        {
+            weeks.push(bar.clone());
+        } else if let Some(week) = weeks.last_mut() {
+            week.high = week.high.max(bar.high);
+            week.low = week.low.min(bar.low);
+            week.close = bar.close;
+            week.close_time = bar.close_time;
+            week.volume += bar.volume;
+        }
+    }
+    weeks
+}
+
+fn weekly_atr_pct(bars: &[Kline], period: usize) -> Option<f64> {
+    atr_pct(&weekly_bars(bars), period)
+}
+
+fn range_position_pct(bars: &[Kline], period: usize) -> Option<f64> {
+    let high = rolling_extreme(bars, PriceSource::High, period, true)?;
+    let low = rolling_extreme(bars, PriceSource::Low, period, false)?;
+    let span = high - low;
+    (span > 0.0).then_some((bars.last()?.close - low) / span * 100.0)
+}
+
+fn turnover_sum(bars: &[Kline], period: usize) -> Option<f64> {
+    let slice = bars.get(bars.len().checked_sub(period)?..)?;
+    Some(slice.iter().map(turnover).sum())
 }
 fn average(bars: &[Kline], period: usize) -> Option<f64> {
     let slice = bars.get(bars.len().checked_sub(period)?..)?;
@@ -394,5 +584,58 @@ mod tests {
     #[test]
     fn rejects_empty_period() {
         assert_eq!(parse("close > ema(0)").unwrap_err(), QueryError::Period);
+    }
+
+    #[test]
+    fn parses_and_evaluates_elasticity_range_and_turnover_metrics() {
+        let bars = vec![
+            Kline {
+                open_time: 0,
+                close_time: 0,
+                open: 10.0,
+                high: 11.0,
+                low: 9.0,
+                close: 10.0,
+                volume: 100.0,
+            },
+            Kline {
+                open_time: 86_400_000,
+                close_time: 86_400_000,
+                open: 10.0,
+                high: 13.0,
+                low: 10.0,
+                close: 12.0,
+                volume: 200.0,
+            },
+            Kline {
+                open_time: 172_800_000,
+                close_time: 172_800_000,
+                open: 12.0,
+                high: 14.0,
+                low: 11.0,
+                close: 13.0,
+                volume: 300.0,
+            },
+        ];
+        let expression = parse("atr_pct(2) > 10 AND highest(high, 3) = 14 AND lowest(low, 3) = 9 AND range_position_pct(3) > 70 AND avg_turnover(2) = 3150 AND change_pct(2) = 30").unwrap();
+        assert!(matches(&expression, &bars));
+        assert_eq!(value(&Field::Turnover(2), &bars), Some(6300.0));
+        assert_eq!(value(&Field::AvgTurnover(2), &bars), Some(3150.0));
+    }
+
+    #[test]
+    fn weekly_atr_needs_completed_weekly_history() {
+        let bars: Vec<Kline> = (0..15)
+            .map(|day| Kline {
+                open_time: day * 86_400_000,
+                close_time: day * 86_400_000,
+                open: 10.0 + day as f64,
+                high: 12.0 + day as f64,
+                low: 9.0 + day as f64,
+                close: 11.0 + day as f64,
+                volume: 100.0,
+            })
+            .collect();
+        assert!(value(&Field::WeeklyAtrPct(1), &bars).is_some());
     }
 }

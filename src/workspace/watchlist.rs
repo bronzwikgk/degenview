@@ -370,8 +370,8 @@ impl ChartWorkspace {
                 .hint_text("close > ema(20) AND rsi(14) > 50 AND return(5) >= 3")
                 .desired_rows(3),
         );
-        ui.small("Fields: open, high, low, close, volume, return(n), sma(n), ema(n), rsi(n). Join conditions with AND.");
-        const FIELDS: [&str; 11] = [
+        ui.small("Fields: price/volume, return(n) or change_pct(n), SMA/EMA/RSI, atr_pct(n), weekly_atr_pct(n), highest(source,n), lowest(source,n), range_position_pct(n), turnover(n), avg_turnover(n), month_turnover(n), avg_week_turnover(n). Join conditions with AND / OR.");
+        const FIELDS: [&str; 18] = [
             "close",
             "open",
             "high",
@@ -381,6 +381,13 @@ impl ChartWorkspace {
             "sma(20)",
             "ema(20)",
             "rsi(14)",
+            "atr_pct(14)",
+            "weekly_atr_pct(14)",
+            "highest(high, 100)",
+            "lowest(low, 100)",
+            "range_position_pct(100)",
+            "turnover(1)",
+            "avg_turnover(20)",
             "month_turnover(0)",
             "avg_week_turnover(6)",
         ];
